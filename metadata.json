@@ -1,0 +1,6 @@
+{
+  "name": "App Approval Locker",
+  "description": "Lock apps with formal requests to Sego for approval and Yoan's confirmation.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

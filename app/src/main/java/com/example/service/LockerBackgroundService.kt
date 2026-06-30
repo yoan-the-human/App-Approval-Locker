@@ -51,35 +51,11 @@ class LockerBackgroundService : Service() {
         startForeground(101, notification)
     }
 
-    private suspend fun checkAndRevokeClosedApps() {
-        val usm = getSystemService(Context.USAGE_STATS_SERVICE) as? UsageStatsManager ?: return
-        val now = System.currentTimeMillis()
-        // Query from last query time (with 2 seconds overlap to prevent missing events) up to now
-        val startTime = maxOf(now - 10 * 60 * 1000, lastEventQueryTime - 2000)
-        lastEventQueryTime = now
-
-        val events = usm.queryEvents(startTime, now)
-        val event = android.app.usage.UsageEvents.Event()
-        while (events.hasNextEvent()) {
-            events.getNextEvent(event)
-            // eventType 10 is TASK_REMOVED (swiped away from recents)
-            if (event.eventType == 10) {
-                val pkg = event.packageName
-                if (pkg != null && pkg != packageName) {
-                    repository.revokeApprovals(pkg)
-                }
-            }
-        }
-    }
-
     private fun startCheckLoop() {
         checkLoopJob = serviceScope.launch {
             while (isActive) {
                 delay(900)
                 try {
-                    // Check for swiped away (closed) apps and revoke their approvals
-                    checkAndRevokeClosedApps()
-
                     val foregroundPkg = getForegroundPackage()
                     if (foregroundPkg != null) {
                         if (foregroundPkg != packageName) {

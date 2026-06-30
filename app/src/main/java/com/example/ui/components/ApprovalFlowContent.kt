@@ -32,12 +32,14 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.ui.AppViewModel
+import com.example.data.ApprovalRequest
 import kotlinx.coroutines.delay
 
 enum class FlowStage {
-    YOAN_REQUEST, // Yoan writes the request letter
-    SEGO_REVIEW,  // Sego approves or denies the letter
-    YOAN_APPROVAL // Yoan views "Approval granted" and counts down 3s to redirect
+    YOAN_REQUEST,           // Yoan writes the request letter
+    YOAN_EXTENSION_REQUEST, // Yoan requests extension (grace period)
+    SEGO_REVIEW,            // Sego approves or denies the letter
+    YOAN_APPROVAL           // Yoan views "Approval granted" and counts down 3s to redirect
 }
 
 @OptIn(ExperimentalAnimationApi::class)
@@ -51,7 +53,8 @@ fun ApprovalFlowContent(
     onDismissed: () -> Unit = {}
 ) {
     val context = LocalContext.current
-    var stage by remember { mutableStateOf(FlowStage.YOAN_REQUEST) }
+    var isInitialized by remember { mutableStateOf(false) }
+    var stage by remember { mutableStateOf<FlowStage?>(null) }
     var currentRequestId by remember { mutableStateOf<Long?>(null) }
 
     // Yoan Form State
@@ -59,11 +62,57 @@ fun ApprovalFlowContent(
     var benefit1 by remember { mutableStateOf("") }
     var benefit2 by remember { mutableStateOf("") }
     var benefit3 by remember { mutableStateOf("") }
+    var requestedDurationMinutesStr by remember { mutableStateOf("15") }
+    var requestedDurationMinutes by remember { mutableStateOf(15) }
+    var isExtension by remember { mutableStateOf(false) }
+    var extensionMinutes by remember { mutableStateOf("15") }
 
+    var activeRequest by remember { mutableStateOf<ApprovalRequest?>(null) }
     var formError by remember { mutableStateOf<String?>(null) }
 
     // Countdown state for stage 3
     var countdownSeconds by remember { mutableStateOf(3) }
+
+    LaunchedEffect(packageName) {
+        val pendingReq = viewModel.getPendingRequest(packageName)
+        if (pendingReq != null) {
+            currentRequestId = pendingReq.id
+            activeRequest = pendingReq
+            requestReason = pendingReq.requestReason
+            benefit1 = pendingReq.benefit1
+            benefit2 = pendingReq.benefit2
+            benefit3 = pendingReq.benefit3
+            requestedDurationMinutes = pendingReq.requestedDurationMinutes
+            requestedDurationMinutesStr = pendingReq.requestedDurationMinutes.toString()
+            isExtension = pendingReq.isExtension
+            stage = FlowStage.SEGO_REVIEW
+        } else {
+            val approvedReq = viewModel.getActiveApprovedRequest(packageName)
+            if (approvedReq != null) {
+                val elapsed = System.currentTimeMillis() - approvedReq.timestamp
+                val limit = approvedReq.requestedDurationMinutes * 60 * 1000L
+                val graceLimit = limit + 15 * 60 * 1000L // 15 minutes grace period
+                if (elapsed < limit) {
+                    onApproved()
+                } else if (elapsed < graceLimit) {
+                    currentRequestId = approvedReq.id
+                    activeRequest = approvedReq
+                    requestReason = approvedReq.requestReason
+                    benefit1 = approvedReq.benefit1
+                    benefit2 = approvedReq.benefit2
+                    benefit3 = approvedReq.benefit3
+                    requestedDurationMinutes = approvedReq.requestedDurationMinutes
+                    stage = FlowStage.YOAN_EXTENSION_REQUEST
+                } else {
+                    viewModel.updateRequestStatus(approvedReq.id, "EXPIRED")
+                    stage = FlowStage.YOAN_REQUEST
+                }
+            } else {
+                stage = FlowStage.YOAN_REQUEST
+            }
+        }
+        isInitialized = true
+    }
 
     // Trigger redirection on the 3-second countdown
     if (stage == FlowStage.YOAN_APPROVAL) {
@@ -87,6 +136,18 @@ fun ApprovalFlowContent(
         }
     }
 
+    if (!isInitialized || stage == null) {
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(Color(0xFFFDF8F3)),
+            contentAlignment = Alignment.Center
+        ) {
+            CircularProgressIndicator(color = MaterialTheme.colorScheme.primary)
+        }
+        return
+    }
+
     Box(
         modifier = Modifier
             .fillMaxSize()
@@ -95,7 +156,7 @@ fun ApprovalFlowContent(
         contentAlignment = Alignment.Center
     ) {
         AnimatedContent(
-            targetState = stage,
+            targetState = stage!!,
             transitionSpec = {
                 slideInVertically { height -> height } + fadeIn() togetherWith
                         slideOutVertically { height -> -height } + fadeOut()
@@ -114,10 +175,15 @@ fun ApprovalFlowContent(
                         onBenefit2Change = { benefit2 = it; formError = null },
                         benefit3 = benefit3,
                         onBenefit3Change = { benefit3 = it; formError = null },
+                        requestedDurationMinutesStr = requestedDurationMinutesStr,
+                        onRequestedDurationMinutesChange = { requestedDurationMinutesStr = it; formError = null },
                         formError = formError,
                         onSend = {
+                            val duration = requestedDurationMinutesStr.toIntOrNull()
                             if (requestReason.isBlank() || benefit1.isBlank() || benefit2.isBlank() || benefit3.isBlank()) {
                                 formError = "Please complete all parts of the letter for Sego's review."
+                            } else if (duration == null || duration <= 0) {
+                                formError = "Please enter a valid requested unlock duration in minutes."
                             } else {
                                 viewModel.sendApprovalRequest(
                                     packageName = packageName,
@@ -126,6 +192,7 @@ fun ApprovalFlowContent(
                                     b1 = benefit1,
                                     b2 = benefit2,
                                     b3 = benefit3,
+                                    requestedDurationMinutes = duration,
                                     onSuccess = { reqId ->
                                         currentRequestId = reqId
                                         onRequestSent(reqId)
@@ -137,6 +204,38 @@ fun ApprovalFlowContent(
                         onCancel = onDismissed
                     )
                 }
+                FlowStage.YOAN_EXTENSION_REQUEST -> {
+                    YoanExtensionRequestForm(
+                        appName = appName,
+                        extensionMinutes = extensionMinutes,
+                        onExtensionMinutesChange = { extensionMinutes = it; formError = null },
+                        formError = formError,
+                        onAskSego = {
+                            val mins = extensionMinutes.toIntOrNull()
+                            if (mins == null || mins <= 0) {
+                                formError = "Please enter a valid requested duration in minutes."
+                            } else {
+                                currentRequestId?.let { id ->
+                                    viewModel.requestExtension(id, mins)
+                                    isExtension = true
+                                    requestedDurationMinutes = mins
+                                    stage = FlowStage.SEGO_REVIEW
+                                }
+                            }
+                        },
+                        onLeave = {
+                            currentRequestId?.let { id ->
+                                viewModel.updateRequestStatus(id, "EXPIRED")
+                            }
+                            val homeIntent = Intent(Intent.ACTION_MAIN).apply {
+                                addCategory(Intent.CATEGORY_HOME)
+                                flags = Intent.FLAG_ACTIVITY_NEW_TASK
+                            }
+                            context.startActivity(homeIntent)
+                            onDismissed()
+                        }
+                    )
+                }
                 FlowStage.SEGO_REVIEW -> {
                     SegoReviewDesk(
                         appName = appName,
@@ -144,6 +243,8 @@ fun ApprovalFlowContent(
                         benefit1 = benefit1,
                         benefit2 = benefit2,
                         benefit3 = benefit3,
+                        isExtension = isExtension,
+                        requestedDurationMinutes = requestedDurationMinutes,
                         onApprove = {
                             currentRequestId?.let { id ->
                                 viewModel.updateRequestStatus(id, "APPROVED")
@@ -152,8 +253,13 @@ fun ApprovalFlowContent(
                         },
                         onDeny = {
                             currentRequestId?.let { id ->
-                                viewModel.updateRequestStatus(id, "DENIED")
+                                viewModel.updateRequestStatus(id, "EXPIRED")
                             }
+                            val homeIntent = Intent(Intent.ACTION_MAIN).apply {
+                                addCategory(Intent.CATEGORY_HOME)
+                                flags = Intent.FLAG_ACTIVITY_NEW_TASK
+                            }
+                            context.startActivity(homeIntent)
                             onDismissed()
                         }
                     )
@@ -180,6 +286,8 @@ fun YoanRequestForm(
     onBenefit2Change: (String) -> Unit,
     benefit3: String,
     onBenefit3Change: (String) -> Unit,
+    requestedDurationMinutesStr: String,
+    onRequestedDurationMinutesChange: (String) -> Unit,
     formError: String?,
     onSend: () -> Unit,
     onCancel: () -> Unit
@@ -350,7 +458,7 @@ fun YoanRequestForm(
                         Box(
                             modifier = Modifier
                                 .width(2.dp)
-                                .height(160.dp)
+                                .height(240.dp)
                                 .background(MaterialTheme.colorScheme.primaryContainer)
                         )
                         Spacer(modifier = Modifier.width(12.dp))
@@ -459,6 +567,44 @@ fun YoanRequestForm(
                                     shape = RoundedCornerShape(8.dp),
                                     singleLine = true,
                                     keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done)
+                                )
+                            }
+
+                            // Requested Unlock Duration
+                            Spacer(modifier = Modifier.height(8.dp))
+                            Text(
+                                text = "How long should this app stay unlocked (minutes)?",
+                                fontSize = 13.sp,
+                                color = MaterialTheme.colorScheme.onSurface,
+                                fontWeight = FontWeight.Medium,
+                                modifier = Modifier.padding(start = 18.dp)
+                            )
+                            Row(
+                                modifier = Modifier.fillMaxWidth().padding(start = 18.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                OutlinedTextField(
+                                    value = requestedDurationMinutesStr,
+                                    onValueChange = onRequestedDurationMinutesChange,
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .testTag("requested_duration_input"),
+                                    placeholder = { Text("15", fontSize = 13.sp) },
+                                    colors = OutlinedTextFieldDefaults.colors(
+                                        focusedBorderColor = MaterialTheme.colorScheme.primary,
+                                        unfocusedBorderColor = MaterialTheme.colorScheme.outlineVariant,
+                                        focusedContainerColor = MaterialTheme.colorScheme.surface,
+                                        unfocusedContainerColor = MaterialTheme.colorScheme.surface,
+                                        focusedTextColor = MaterialTheme.colorScheme.onSurface,
+                                        unfocusedTextColor = MaterialTheme.colorScheme.onSurface
+                                    ),
+                                    textStyle = LocalTextStyle.current.copy(fontSize = 13.sp),
+                                    shape = RoundedCornerShape(8.dp),
+                                    singleLine = true,
+                                    keyboardOptions = KeyboardOptions(
+                                        imeAction = ImeAction.Done,
+                                        keyboardType = androidx.compose.ui.text.input.KeyboardType.Number
+                                    )
                                 )
                             }
                         }
@@ -589,6 +735,8 @@ fun SegoReviewDesk(
     benefit1: String,
     benefit2: String,
     benefit3: String,
+    isExtension: Boolean,
+    requestedDurationMinutes: Int,
     onApprove: () -> Unit,
     onDeny: () -> Unit
 ) {
@@ -634,7 +782,7 @@ fun SegoReviewDesk(
                     .padding(horizontal = 8.dp, vertical = 4.dp)
             ) {
                 Text(
-                    text = "PENDING",
+                    text = if (isExtension) "EXTENSION" else "PENDING",
                     fontSize = 10.sp,
                     fontWeight = FontWeight.Bold,
                     color = MaterialTheme.colorScheme.primary
@@ -649,6 +797,30 @@ fun SegoReviewDesk(
                 .padding(horizontal = 16.dp, vertical = 8.dp),
             verticalArrangement = Arrangement.spacedBy(16.dp)
         ) {
+            if (isExtension) {
+                Card(
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(16.dp),
+                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.primaryContainer),
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary)
+                ) {
+                    Column(modifier = Modifier.padding(16.dp)) {
+                        Text(
+                            text = "Extension Request",
+                            fontWeight = FontWeight.Bold,
+                            fontSize = 16.sp,
+                            color = MaterialTheme.colorScheme.onPrimaryContainer
+                        )
+                        Spacer(modifier = Modifier.height(4.dp))
+                        Text(
+                            text = "Yoan is requesting to extend access to $appName for another $requestedDurationMinutes minutes.",
+                            fontSize = 14.sp,
+                            color = MaterialTheme.colorScheme.onPrimaryContainer
+                        )
+                    }
+                }
+            }
+
             Card(
                 modifier = Modifier.fillMaxWidth(),
                 shape = RoundedCornerShape(28.dp),
@@ -662,6 +834,39 @@ fun SegoReviewDesk(
                         .padding(24.dp),
                     verticalArrangement = Arrangement.spacedBy(16.dp)
                 ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(40.dp)
+                                .clip(RoundedCornerShape(12.dp))
+                                .background(Color(0xFFD8E5E1)),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.LockOpen,
+                                contentDescription = "",
+                                tint = Color(0xFF3F4946)
+                            )
+                        }
+                        Column {
+                            Text(
+                                text = "Request Details",
+                                fontSize = 14.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = Color(0xFF4A635D),
+                                letterSpacing = 0.8.sp
+                            )
+                            Text(
+                                text = "Requested Unlock Duration: $requestedDurationMinutes minutes",
+                                fontSize = 12.sp,
+                                color = Color(0xFF707976)
+                            )
+                        }
+                    }
+
                     Text(
                         text = "Dear Sego,",
                         fontSize = 15.sp,
@@ -889,6 +1094,181 @@ fun YoanApprovalScreen(
                 color = MaterialTheme.colorScheme.primary,
                 fontWeight = FontWeight.Medium
             )
+        }
+    }
+}
+
+@Composable
+fun YoanExtensionRequestForm(
+    appName: String,
+    extensionMinutes: String,
+    onExtensionMinutesChange: (String) -> Unit,
+    formError: String?,
+    onAskSego: () -> Unit,
+    onLeave: () -> Unit
+) {
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(MaterialTheme.colorScheme.background)
+    ) {
+        // Top Header
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(64.dp)
+                .padding(horizontal = 16.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween
+        ) {
+            Text(
+                text = "Access Expired",
+                fontSize = 20.sp,
+                fontWeight = FontWeight.Medium,
+                color = MaterialTheme.colorScheme.onBackground
+            )
+            Box(
+                modifier = Modifier
+                    .size(40.dp)
+                    .clip(CircleShape)
+                    .background(Color(0xFF4A635D)),
+                contentAlignment = Alignment.Center
+            ) {
+                Text(text = "S", color = Color.White, fontSize = 14.sp, fontWeight = FontWeight.Bold)
+            }
+        }
+
+        Column(
+            modifier = Modifier
+                .weight(1f)
+                .verticalScroll(rememberScrollState())
+                .padding(horizontal = 16.dp, vertical = 8.dp),
+            verticalArrangement = Arrangement.spacedBy(16.dp)
+        ) {
+            Card(
+                modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(28.dp),
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                elevation = CardDefaults.cardElevation(defaultElevation = 2.dp)
+            ) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(24.dp),
+                    verticalArrangement = Arrangement.spacedBy(16.dp)
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(40.dp)
+                                .clip(RoundedCornerShape(12.dp))
+                                .background(Color(0xFFFADBD8)),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.AccessTime,
+                                contentDescription = "",
+                                tint = Color(0xFFC0392B)
+                            )
+                        }
+                        Column {
+                            Text(
+                                text = "Time is Up!",
+                                fontSize = 14.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = Color(0xFFC0392B),
+                                letterSpacing = 0.8.sp
+                            )
+                            Text(
+                                text = "App: $appName",
+                                fontSize = 12.sp,
+                                color = Color(0xFF707976)
+                            )
+                        }
+                    }
+
+                    Text(
+                        text = "The approved time for $appName has run out. To continue using it, you must ask Sego for bonus minutes, or leave the app.",
+                        fontSize = 15.sp,
+                        color = MaterialTheme.colorScheme.onSurface,
+                        lineHeight = 22.sp
+                    )
+
+                    Spacer(modifier = Modifier.height(8.dp))
+
+                    Text(
+                        text = "How much more time do you need?",
+                        fontSize = 15.sp,
+                        color = MaterialTheme.colorScheme.onSurface,
+                        fontWeight = FontWeight.Medium
+                    )
+
+                    OutlinedTextField(
+                        value = extensionMinutes,
+                        onValueChange = onExtensionMinutesChange,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("extension_minutes_input"),
+                        label = { Text("Requested extension (minutes)") },
+                        colors = OutlinedTextFieldDefaults.colors(
+                            focusedBorderColor = MaterialTheme.colorScheme.primary,
+                            unfocusedBorderColor = MaterialTheme.colorScheme.outlineVariant,
+                            focusedContainerColor = MaterialTheme.colorScheme.surface,
+                            unfocusedContainerColor = MaterialTheme.colorScheme.surface,
+                            focusedTextColor = MaterialTheme.colorScheme.onSurface,
+                            unfocusedTextColor = MaterialTheme.colorScheme.onSurface
+                        ),
+                        textStyle = LocalTextStyle.current.copy(fontSize = 14.sp),
+                        shape = RoundedCornerShape(12.dp),
+                        singleLine = true,
+                        keyboardOptions = KeyboardOptions(
+                            imeAction = ImeAction.Done,
+                            keyboardType = androidx.compose.ui.text.input.KeyboardType.Number
+                        )
+                    )
+
+                    if (formError != null) {
+                        Text(
+                            text = formError,
+                            color = MaterialTheme.colorScheme.error,
+                            fontSize = 13.sp,
+                            fontWeight = FontWeight.Medium
+                        )
+                    }
+
+                    Spacer(modifier = Modifier.height(16.dp))
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        OutlinedButton(
+                            onClick = onLeave,
+                            modifier = Modifier
+                                .weight(1f)
+                                .height(48.dp),
+                            shape = RoundedCornerShape(24.dp)
+                        ) {
+                            Text("Leave App", color = MaterialTheme.colorScheme.primary)
+                        }
+
+                        Button(
+                            onClick = onAskSego,
+                            modifier = Modifier
+                                .weight(1f)
+                                .height(48.dp),
+                            shape = RoundedCornerShape(24.dp),
+                            colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.primary)
+                        ) {
+                            Text("Ask Sego", color = Color.White)
+                        }
+                    }
+                }
+            }
         }
     }
 }

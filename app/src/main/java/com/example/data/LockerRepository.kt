@@ -35,7 +35,8 @@ class LockerRepository(private val lockerDao: LockerDao) {
         requestReason: String,
         benefit1: String,
         benefit2: String,
-        benefit3: String
+        benefit3: String,
+        requestedDurationMinutes: Int
     ): Long {
         val request = ApprovalRequest(
             packageName = packageName,
@@ -44,13 +45,30 @@ class LockerRepository(private val lockerDao: LockerDao) {
             benefit1 = benefit1,
             benefit2 = benefit2,
             benefit3 = benefit3,
-            status = "PENDING"
+            status = "PENDING",
+            requestedDurationMinutes = requestedDurationMinutes
         )
         return lockerDao.insertApprovalRequest(request)
     }
 
     suspend fun updateRequestStatus(id: Long, status: String) {
-        lockerDao.updateRequestStatus(id, status)
+        lockerDao.updateRequestStatus(id, status, System.currentTimeMillis())
+    }
+
+    suspend fun requestExtension(id: Long, minutes: Int) {
+        lockerDao.requestExtension(id, minutes, System.currentTimeMillis())
+    }
+
+    suspend fun getActiveApprovedRequest(packageName: String): ApprovalRequest? {
+        return lockerDao.getActiveApprovedRequest(packageName)
+    }
+
+    suspend fun getPendingRequest(packageName: String): ApprovalRequest? {
+        return lockerDao.getPendingRequest(packageName)
+    }
+
+    suspend fun getActiveApprovedRequests(): List<ApprovalRequest> {
+        return lockerDao.getActiveApprovedRequests()
     }
 
     suspend fun deleteRequest(id: Long) {
@@ -58,8 +76,10 @@ class LockerRepository(private val lockerDao: LockerDao) {
     }
 
     suspend fun hasRecentApproval(packageName: String): Boolean {
-        // Checking for any approved request regardless of timestamp (time-based expiration removed)
-        return lockerDao.getActiveApprovedRequest(packageName) != null
+        val request = lockerDao.getActiveApprovedRequest(packageName) ?: return false
+        val elapsed = System.currentTimeMillis() - request.timestamp
+        val limit = request.requestedDurationMinutes * 60 * 1000L
+        return elapsed < limit
     }
 
     suspend fun revokeApprovals(packageName: String) {

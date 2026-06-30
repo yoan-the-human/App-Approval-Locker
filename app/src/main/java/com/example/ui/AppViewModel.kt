@@ -101,12 +101,29 @@ class AppViewModel(
         b1: String,
         b2: String,
         b3: String,
+        requestedDurationMinutes: Int,
         onSuccess: (Long) -> Unit
     ) {
         viewModelScope.launch(Dispatchers.IO) {
-            val id = repository.createApprovalRequest(packageName, appName, reason, b1, b2, b3)
+            val id = repository.createApprovalRequest(
+                packageName, appName, reason, b1, b2, b3, requestedDurationMinutes
+            )
             onSuccess(id)
         }
+    }
+
+    fun requestExtension(id: Long, minutes: Int) {
+        viewModelScope.launch(Dispatchers.IO) {
+            repository.requestExtension(id, minutes)
+        }
+    }
+
+    suspend fun getActiveApprovedRequest(packageName: String): ApprovalRequest? {
+        return repository.getActiveApprovedRequest(packageName)
+    }
+
+    suspend fun getPendingRequest(packageName: String): ApprovalRequest? {
+        return repository.getPendingRequest(packageName)
     }
 
     fun updateRequestStatus(id: Long, status: String) {

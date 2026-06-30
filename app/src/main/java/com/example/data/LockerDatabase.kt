@@ -26,8 +26,10 @@ data class ApprovalRequest(
     val benefit1: String,
     val benefit2: String,
     val benefit3: String,
-    val status: String, // "PENDING", "APPROVED", "DENIED"
-    val timestamp: Long = System.currentTimeMillis()
+    val status: String, // "PENDING", "APPROVED", "DENIED", "EXPIRED"
+    val timestamp: Long = System.currentTimeMillis(),
+    val requestedDurationMinutes: Int = 15,
+    val isExtension: Boolean = false
 )
 
 @Dao
@@ -57,20 +59,29 @@ interface LockerDao {
     @Query("SELECT * FROM approval_requests WHERE packageName = :packageName AND status = 'APPROVED' LIMIT 1")
     suspend fun getActiveApprovedRequest(packageName: String): ApprovalRequest?
 
+    @Query("SELECT * FROM approval_requests WHERE packageName = :packageName AND status = 'PENDING' LIMIT 1")
+    suspend fun getPendingRequest(packageName: String): ApprovalRequest?
+
+    @Query("SELECT * FROM approval_requests WHERE status = 'APPROVED'")
+    suspend fun getActiveApprovedRequests(): List<ApprovalRequest>
+
     @Query("UPDATE approval_requests SET status = 'EXPIRED' WHERE packageName = :packageName AND status = 'APPROVED'")
     suspend fun revokeApprovals(packageName: String)
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insertApprovalRequest(request: ApprovalRequest): Long
 
-    @Query("UPDATE approval_requests SET status = :status WHERE id = :requestId")
-    suspend fun updateRequestStatus(requestId: Long, status: String)
+    @Query("UPDATE approval_requests SET status = :status, timestamp = :timestamp WHERE id = :requestId")
+    suspend fun updateRequestStatus(requestId: Long, status: String, timestamp: Long)
+
+    @Query("UPDATE approval_requests SET status = 'PENDING', requestedDurationMinutes = :minutes, isExtension = 1, timestamp = :timestamp WHERE id = :id")
+    suspend fun requestExtension(id: Long, minutes: Int, timestamp: Long)
 
     @Query("DELETE FROM approval_requests WHERE id = :id")
     suspend fun deleteRequestById(id: Long)
 }
 
-@Database(entities = [LockedApp::class, ApprovalRequest::class], version = 1, exportSchema = false)
+@Database(entities = [LockedApp::class, ApprovalRequest::class], version = 2, exportSchema = false)
 abstract class LockerDatabase : RoomDatabase() {
     abstract val lockerDao: LockerDao
 }

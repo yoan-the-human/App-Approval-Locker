@@ -195,6 +195,7 @@ fun ApprovalFlowContent(
                                     requestedDurationMinutes = duration,
                                     onSuccess = { reqId ->
                                         currentRequestId = reqId
+                                        requestedDurationMinutes = duration
                                         onRequestSent(reqId)
                                         stage = FlowStage.SEGO_REVIEW
                                     }
